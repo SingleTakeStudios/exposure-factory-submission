@@ -158,9 +158,13 @@ function cmpArr(a, b, pad) {
 }
 function cmp(eco, a, b) {
   switch (eco) {
-    case 'plain': return cmpArr(a.c, b.c, 0);
+    case 'plain': {
+      const x = a.c, y = b.c;
+      return x[0] !== y[0] ? (x[0] < y[0] ? -1 : 1) : x[1] !== y[1] ? (x[1] < y[1] ? -1 : 1) : x[2] !== y[2] ? (x[2] < y[2] ? -1 : 1) : 0;
+    }
     case 'wren': {
-      const c = cmpArr(a.c, b.c, 0);
+      const x = a.c, y = b.c;
+      const c = x[0] !== y[0] ? (x[0] < y[0] ? -1 : 1) : x[1] !== y[1] ? (x[1] < y[1] ? -1 : 1) : x[2] !== y[2] ? (x[2] < y[2] ? -1 : 1) : 0;
       if (c) return c;
       if (!a.pre && !b.pre) return 0;
       if (!a.pre) return 1;
@@ -190,9 +194,17 @@ function cmp(eco, a, b) {
   }
   return 0;
 }
+// comparisons between a parsed version and a parsed bound repeat a lot while planning: memoise them on the version
+function cmpM(eco, a, b) {
+  let m = a._m;
+  if (m === undefined) { m = new Map(); Object.defineProperty(a, '_m', { value: m, enumerable: false }); }
+  let r = m.get(b);
+  if (r === undefined) { r = cmp(eco, a, b); m.set(b, r); }
+  return r;
+}
 function inRange(eco, pv, r) {
-  if (r.ip && cmp(eco, pv, r.ip) < 0) return false;
-  if (r.fp && cmp(eco, pv, r.fp) >= 0) return false;
+  if (r.ip && cmpM(eco, pv, r.ip) < 0) return false;
+  if (r.fp && cmpM(eco, pv, r.fp) >= 0) return false;
   return true;
 }
 const inAny = (eco, pv, ranges) => ranges.some((r) => inRange(eco, pv, r));
@@ -399,7 +411,7 @@ function planPairs(day) {
       const rels = S.releases.get(pk) || [];
       for (let i = 0; i < rels.length; i++) {
         const rel = rels[i];
-        if (rel.yanked || cmp(eco, rel.p, cur.p) <= 0) continue;
+        if (rel.yanked || cmpM(eco, rel.p, cur.p) <= 0) continue;
         const hit = containing(pk, eco, rel, i);
         let closed = 0, gain = 0;
         for (const [a, e] of list) if (!hit.has(a.advisory_id)) { closed++; gain += weight(dep, a, e, day); }
@@ -521,8 +533,9 @@ function computePlanV2(day, slots) {
 // sets of upgrades that are valid together (rule 3) and close at least one open exposure; it
 // then spends slots on moves, re-deriving a deployment's moves after each one is taken so that
 // further extensions (rule 4) are always found while slots remain.
+let planCounter = 0;
 function computePlan(day, slots) {
-  const deadline = Date.now() + 650;
+  const deadline = Date.now() + 850;
   if (LEG === 1) return computePlanV1(day, slots);
   if (LEG === 2) return computePlanV2(day, slots);
   const w = day % 7;
@@ -581,7 +594,7 @@ function computePlan(day, slots) {
     const eco = cur.eco;
     const list = ctx.openByPk.get(pk) || [];
     for (const { rel, i } of sortedRels(pk, eco)) {
-      if (cmp(eco, rel.p, cur.p) <= 0) continue;
+      if (cmpM(eco, rel.p, cur.p) <= 0) continue;
       const hit = containing(pk, eco, rel, i);
       let closed = 0, gain = 0, cost = 0;
       for (const [a, e] of list) if (!hit.has(a.advisory_id)) { closed++; gain += weight(ctx.dep, a, e, day); }
@@ -627,7 +640,7 @@ function computePlan(day, slots) {
     const moves = [];
     const seen = new Set();
     // small deployments are searched exhaustively; larger ones within a node budget
-    let budget = ctx.ents.size <= 8 ? 400 : 60;
+    let budget = ctx.ents.size <= 8 ? 400 : 30;
     const emit = (T) => {
       const items = [...T.values()].sort((a, b) => cmpStr(a.key, b.key));
       const key = items.map((x) => x.key).join('|');
@@ -674,6 +687,7 @@ function computePlan(day, slots) {
   // Releases of a package are partitioned into intervals by every range bound that mentions the package
   // (advisory ranges and requirement ranges); two releases in one interval with the same requirement list
   // behave identically for rules 3 and 4, so one oldest and one newest representative per group is enough.
+  const planId = ++planCounter;
   let bpIndex = null;
   const bounds = (pk) => {
     if (!bpIndex) {
@@ -685,13 +699,15 @@ function computePlan(day, slots) {
     return bpIndex.get(pk) || [];
   };
   const groupKey = (c) => {
-    if (c.gk === undefined) {
+    const rel = c.rel;
+    if (rel.gk === undefined || rel.gkPlan !== planId) {
       let n = 0;
-      for (const b of bounds(c.pk)) if (cmp(c.eco, b, c.rel.p) <= 0) n++;
-      if (c.rel.sig === undefined) c.rel.sig = c.rel.requires.map((q) => q.pk + ':' + q.introduced + ':' + q.fixed).join(';');
-      c.gk = n + '|' + c.rel.sig;
+      for (const b of bounds(c.pk)) if (cmpM(c.eco, b, rel.p) <= 0) n++;
+      if (rel.sig === undefined) rel.sig = rel.requires.map((q) => q.pk + ':' + q.introduced + ':' + q.fixed).join(';');
+      rel.gk = n + '|' + rel.sig;
+      rel.gkPlan = planId;
     }
-    return c.gk;
+    return rel.gk;
   };
   const reps = (list) => {
     const m = new Map();
@@ -702,27 +718,36 @@ function computePlan(day, slots) {
     }
     const out = [];
     for (const e of m.values()) { out.push(e.first); if (e.last !== e.first) out.push(e.last); }
+    // members whose shared slot is already bought are free, so they stay candidates too
+    for (const c of list) if (c.eco !== 'plain' && bought.has(c.key) && !out.includes(c)) out.push(c);
     return out;
   };
   const exactGen = (ctx, leftNow) => {
-    const have = new Set(ctx.moves.map((m) => m.items.map((x) => x.key).join('|')));
+    const have = new Set([...ctx.singles, ...ctx.multi].map((m) => m.items.map((x) => x.key).join('|')));
     const found = [];
     const seen = new Set();
     let nodes = 0;
+    ctx.costRej = false;
+    // small deployments are searched to the end; large ones within a bounded effort (free extensions are numerous)
+    const nodeCap = ctx.ents.size <= 8 ? 4000 : leftNow > 0 ? 600 : 40;
     const dfs = (T) => {
-      if (++nodes > 4000 || found.length >= 200) return;
+      if (++nodes > nodeCap || found.length >= 200) return;
       if ((nodes & 63) === 0 && Date.now() > deadline) { nodes = 1e9; return; }
-      const items = [...T.values()].sort((a, b) => cmpStr(a.key, b.key));
-      const key = items.map((x) => x.key).join('|');
-      if (seen.has(key)) return;
-      seen.add(key);
       let cost = 0;
-      for (const it of items) if (it.eco === 'plain' || !bought.has(it.key)) cost++;
-      if (cost > leftNow) return;
-      const upg = new Map(ctx.U);
-      for (const [k, c] of T) upg.set(k, c);
+      for (const it of T.values()) if (it.eco === 'plain' || !bought.has(it.key)) cost++;
+      if (cost > leftNow) { ctx.costRej = true; return; }
+      let items = null, key = null;
+      if (T.size > 1) {
+        items = [...T.values()].sort((a, b) => cmpStr(a.key, b.key));
+        key = items.map((x) => x.key).join('|');
+        if (seen.has(key)) return;
+        seen.add(key);
+      }
+      let upg = T;
+      if (ctx.U.size > 0) { upg = new Map(ctx.U); for (const [k, c] of T) upg.set(k, c); }
       const v = check(ctx, upg);
       if (!v) {
+        if (items === null) { items = [...T.values()]; key = items[0].key; }
         if (!have.has(key)) {
           have.add(key);
           let value = 0;
@@ -732,13 +757,17 @@ function computePlan(day, slots) {
         return;
       }
       if (v.unfixable) return;
+      const room = leftNow - cost;
+      const affordable = (c) => room > 0 || (c.eco !== 'plain' && bought.has(c.key));
       if (v.kind === 'A') {
         if (upg.has(v.qpk)) return;
         const eco = ctx.ents.get(v.qpk).eco;
-        for (const c of reps(candList(ctx, v.qpk).filter((c) => inRange(eco, c.rel.p, v.q)))) { const T2 = new Map(T); T2.set(v.qpk, c); dfs(T2); }
+        const opts = candList(ctx, v.qpk).filter((c) => affordable(c) && inRange(eco, c.rel.p, v.q));
+        for (const c of reps(opts)) { const T2 = new Map(T); T2.set(v.qpk, c); dfs(T2); }
       } else {
         if (upg.has(v.rk)) return;
         const opts = candList(ctx, v.rk).filter((c) => {
+          if (!affordable(c)) return false;
           const lq = c.rel.requires.find((x) => x.pk === v.qpk);
           return !lq || inRange(c.eco, upg.get(v.qpk).rel.p, lq);
         });
@@ -747,7 +776,8 @@ function computePlan(day, slots) {
     };
     for (const pk of [...ctx.openByPk.keys()].sort(cmpStr)) {
       if (ctx.U.has(pk)) continue;
-      for (const c of reps(candList(ctx, pk).filter((x) => x.closed > 0))) dfs(new Map([[pk, c]]));
+      const starts = candList(ctx, pk).filter((x) => x.closed > 0 && (leftNow > 0 || (x.eco !== 'plain' && bought.has(x.key))));
+      for (const c of reps(starts)) dfs(new Map([[pk, c]]));
     }
     return found;
   };
@@ -762,6 +792,10 @@ function computePlan(day, slots) {
         ctx.singleByKey.set(it.key, m);
         if (it.eco !== 'plain' && bought.has(it.key)) ctx.zeroList.push(m);
       } else ctx.multi.push(m);
+    }
+    if (ctx.multi.length > 12) {
+      ctx.multi.sort((a, b) => (b.value - a.value) || (a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : 0));
+      ctx.multi.length = 12;
     }
     ctx.singles.sort((a, b) => (b.num - a.num) || (a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : 0));
     ctx.dirty = true;
@@ -868,18 +902,24 @@ function computePlan(day, slots) {
     }
     if (!z) {
       let again = false;
-      for (const ctx of ctxs) if (ctx.stale) { ctx.stale = false; genMoves(ctx); finishCtx(ctx); again = true; }
+      // with no slots left only free (already bought) extensions can matter; the exact pass below covers them
+      if (left > 0) for (const ctx of ctxs) if (ctx.stale) { ctx.stale = false; genMoves(ctx); finishCtx(ctx); again = true; }
       if (again) continue;
       let added = false;
-      if (left > 0) {
+      if (left > 0 || bought.size > 0) {
         for (const ctx of ctxs) {
-          const sg = ctx.ver + ':' + bought.size + ':' + left;
+          const sg = ctx.ver + (ctx.costRej ? ':' + bought.size : '');
           if (ctx.exactSig === sg) continue;
-          ctx.exactSig = sg;
           if (Date.now() > deadline) break;
           const found = exactGen(ctx, left);
+          ctx.exactSig = ctx.ver + (ctx.costRej ? ':' + bought.size : '');
           if (found.length) {
+            // free extensions are forced by rule 4 and cost nothing: take them here, best first
+            const free = found.filter((m) => costOf(m) === 0)
+              .sort((a, b) => (b.value - a.value) || (a.tie < b.tie ? -1 : a.tie > b.tie ? 1 : 0));
+            for (const m of free) if (stillValid(ctx, m) && costOf(m) === 0) { apply(ctx, m); added = true; }
             for (const m of found) {
+              if (costOf(m) === 0) continue;
               ctx.moves.push(m);
               for (const it of m.items) if (it.eco !== 'plain') {
                 if (!keyCtxs.has(it.key)) keyCtxs.set(it.key, new Set());
