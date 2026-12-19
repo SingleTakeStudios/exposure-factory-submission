@@ -381,13 +381,13 @@ function mutate(rt, req, caller, dep, adv) {
       if ('role' in b) {
         if (!isStr(b.role) || 'feed' in b || 'scanner' in b) bad();
         if (b.role === 'team') { if (!isId(b.team_id)) bad(); target = { role: 'team', team_id: b.team_id }; }
-        else if (b.role === 'feed' || b.role === 'scanner') { if ('team_id' in b) bad(); target = { role: b.role }; }
+        else if (b.role === 'feed' || b.role === 'scanner') { if ('team_id' in b && !isId(b.team_id)) bad(); target = { role: b.role }; }
         else bad();
       } else if ('feed' in b) {
-        if (b.feed !== true || 'scanner' in b || 'team_id' in b) bad();
+        if (b.feed !== true || 'scanner' in b || ('team_id' in b && !isId(b.team_id))) bad();
         target = { role: 'feed' };
       } else if ('scanner' in b) {
-        if (b.scanner !== true || 'team_id' in b) bad();
+        if (b.scanner !== true || ('team_id' in b && !isId(b.team_id))) bad();
         target = { role: 'scanner' };
       } else {
         if (!isId(b.team_id)) bad();
@@ -549,6 +549,7 @@ function doImport(doc) {
   try {
     S = emptyState();
     let first = true;
+    if (doc.records.length === 0) bad('empty document');
     for (const r of doc.records) {
       if (!isObj(r)) bad();
       if (r.t === 'reset') {
