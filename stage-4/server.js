@@ -610,7 +610,7 @@ function computePlan(day, slots) {
   return computePlanDeps(day, slots);
 }
 // LEG 3 (stage-3 replay) keeps its time-based safety net; the current planner is bounded by work done.
-const NODE_BUDGET = 150000;
+const NODE_BUDGET = 300000;
 function computePlanDeps(day, slots) {
   const legacy = LEG === 3;
   const deadline = Date.now() + 850;
@@ -1391,7 +1391,7 @@ function mutate(rt, req, caller, dep, adv) {
     return res;
   };
   // a scan may be up to 14 days late; after an import of an earlier stage's export none may precede its highest day
-  const floor = rt.name === 'scans' ? Math.max(S.floorScan, S.hday - 14) : S.hday;
+  const floor = rt.name === 'scans' && LEG === 0 ? Math.max(S.floorScan, S.hday - 14) : S.hday;
   if (b.day < floor) return finish(err(409, 'stale_time', 'day is lower than the highest accepted day'));
   const late = b.day < S.hday;
   const sq = S.seq + 1;
