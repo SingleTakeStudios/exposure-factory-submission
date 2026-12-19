@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/ikostelidis/Desktop/dark/band-work/result",
+  "sessions": 4,
+  "models": {
+    "claude-sonnet-5-5": {
+      "input": 912,
+      "cache_write": 910331,
+      "cache_read": 62099015,
+      "output": 397942,
+      "first": "2026-12-19T00:44:03.927Z",
+      "last": "2026-12-19T02:08:42.087Z",
+      "sessions": 4
+    }
+  }
+}
