@@ -108,7 +108,8 @@ Submitted run, one room, one dispatch, all times from the room log (UTC):
 - Stage 1 accepted 00:49 (about 5 min), stage 2 at 00:59 (about 10 min), stage 3 at
   01:50 (about 51 min), stage 4 and the final report at 02:08 (about 18 min).
 - **Tokens (`usage.json`, 4 seat sessions, all `claude-sonnet-5-5`):** 397,942 output
-  tokens; 62.1 M cache-read, 0.9 M cache-write, 912 uncached input.
+  tokens; 62.1 M cache-read, 0.9 M cache-write, 912 uncached input. Band showed a room
+  cost of about $13.83.
 - **Stages reached:** 4. On our machine the harness (`--all --mode isolated`) claims
   stage 4 on the shipped checks. That is only a small share of the full tests.
 - **Human input in the room:** the single dispatch message.
