@@ -127,7 +127,7 @@ This repository holds one submitted run. Earlier full runs are not submitted:
 
 - A first run with three seats (no ui-tester) finished all four stages in about 56
   minutes in another repository. Its coordinator never posted a final report.
-- A second run with four seats and an Opus reviewer is kept on the `run-2` branch. It
-  stopped at stage 4 when the usage limit was reached.
+- A second run with four seats and an Opus reviewer is not included. It stopped at
+  stage 4 when the usage limit was reached, before the reviewer confirmed the last rework.
 - The README, mandates and this file were drafted with an AI assistant. All `stage-*`
   code comes from the seats.
