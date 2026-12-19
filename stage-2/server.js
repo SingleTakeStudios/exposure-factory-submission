@@ -401,39 +401,47 @@ function computePlan(day, slots) {
     if (!byPk.has(p.pk)) byPk.set(p.pk, []);
     byPk.get(p.pk).push(p);
   }
+  const better = (x, y) => y === null || x.value > y.value ||
+    (x.value === y.value && (x.count > y.count || (x.count === y.count && x.tie < y.tie)));
+  // plain: one slot per upgrade; each pair's value is fixed, so rank them once
+  const plainList = [];
+  for (const p of pairs) {
+    if (p.eco !== 'plain') continue;
+    const o = bestOpt(p.opts, p.eco);
+    plainList.push({ kind: 'plain', pair: p, opt: o, value: o.net, count: 1, tie: p.dep + '\u0000' + p.pk });
+  }
+  plainList.sort((x, y) => (better(x, y) ? -1 : better(y, x) ? 1 : 0));
+  let ptr = 0;
+  // non-plain: best purchase per package, recomputed only when that package buys a version
+  const bestNp = (pk) => {
+    const have = bought.get(pk) || new Set();
+    const agg = new Map();
+    for (const p of byPk.get(pk)) {
+      const cov = covered.get(p);
+      for (const o of p.opts) {
+        if (have.has(o.i)) continue;
+        let a = agg.get(o.i);
+        if (!a) { a = { value: 0, count: 0, fresh: 0, rel: o.rel }; agg.set(o.i, a); }
+        if (cov === undefined) { a.value += o.net; a.fresh++; a.count++; }
+        else if (o.net > cov) { a.value += o.net - cov; a.count++; }
+      }
+    }
+    let best = null;
+    for (const [i, a] of agg) {
+      if (a.fresh === 0) continue;
+      const pur = { kind: 'np', pk, i, value: a.value, count: a.count, tie: pk + '\u0000' + a.rel.text };
+      if (better(pur, best)) best = pur;
+    }
+    return best;
+  };
+  const npBest = new Map();
+  for (const pk of byPk.keys()) npBest.set(pk, bestNp(pk));
   while (used < slots) {
-    let bestPurchase = null;
-    const consider = (pur) => {
-      if (bestPurchase === null || pur.value > bestPurchase.value ||
-          (pur.value === bestPurchase.value && (pur.count > bestPurchase.count ||
-          (pur.count === bestPurchase.count && pur.tie < bestPurchase.tie)))) bestPurchase = pur;
-    };
-    for (const p of pairs) {
-      if (p.eco !== 'plain' || chosen.has(p)) continue;
-      const o = bestOpt(p.opts, p.eco);
-      consider({ kind: 'plain', pair: p, opt: o, value: o.net, count: 1, tie: p.dep + '\u0000' + p.pk });
-    }
-    for (const [pk, plist] of byPk) {
-      const have = bought.get(pk) || new Set();
-      const agg = new Map(); // release index -> {value, count, fresh, rel}
-      for (const p of plist) {
-        for (const o of p.opts) {
-          if (have.has(o.i)) continue;
-          let a = agg.get(o.i);
-          if (!a) { a = { value: 0, count: 0, fresh: 0, rel: o.rel }; agg.set(o.i, a); }
-          const cov = covered.get(p);
-          if (cov === undefined) { a.value += o.net; a.fresh++; a.count++; }
-          else if (o.net > cov) { a.value += o.net - cov; a.count++; }
-        }
-      }
-      for (const [i, a] of agg) {
-        if (a.fresh === 0) continue;
-        consider({ kind: 'np', pk, i, value: a.value, count: a.count, tie: pk + '\u0000' + a.rel.text });
-      }
-    }
+    let bestPurchase = ptr < plainList.length ? plainList[ptr] : null;
+    for (const pur of npBest.values()) if (pur && better(pur, bestPurchase)) bestPurchase = pur;
     if (bestPurchase === null) break;
     used++;
-    if (bestPurchase.kind === 'plain') chosen.set(bestPurchase.pair, bestPurchase.opt);
+    if (bestPurchase.kind === 'plain') { chosen.set(bestPurchase.pair, bestPurchase.opt); ptr++; }
     else {
       if (!bought.has(bestPurchase.pk)) bought.set(bestPurchase.pk, new Set());
       bought.get(bestPurchase.pk).add(bestPurchase.i);
@@ -441,6 +449,7 @@ function computePlan(day, slots) {
         const o = p.opts.find((x) => x.i === bestPurchase.i);
         if (o && (covered.get(p) === undefined || o.net > covered.get(p))) covered.set(p, o.net);
       }
+      npBest.set(bestPurchase.pk, bestNp(bestPurchase.pk));
     }
   }
   for (const [pk, plist] of byPk) {
