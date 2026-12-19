@@ -522,6 +522,7 @@ function computePlanV2(day, slots) {
 // then spends slots on moves, re-deriving a deployment's moves after each one is taken so that
 // further extensions (rule 4) are always found while slots remain.
 function computePlan(day, slots) {
+  const deadline = Date.now() + 650;
   if (LEG === 1) return computePlanV1(day, slots);
   if (LEG === 2) return computePlanV2(day, slots);
   const w = day % 7;
@@ -668,6 +669,88 @@ function computePlan(day, slots) {
     }
     ctx.dirty = true;
   };
+
+  // ---- exact search (used when slots remain after the fast pass) ----
+  // Releases of a package are partitioned into intervals by every range bound that mentions the package
+  // (advisory ranges and requirement ranges); two releases in one interval with the same requirement list
+  // behave identically for rules 3 and 4, so one oldest and one newest representative per group is enough.
+  let bpIndex = null;
+  const bounds = (pk) => {
+    if (!bpIndex) {
+      bpIndex = new Map();
+      const add = (k, p) => { if (!p) return; let l = bpIndex.get(k); if (!l) { l = []; bpIndex.set(k, l); } l.push(p); };
+      for (const list of S.releases.values()) for (const rel of list) for (const q of rel.requires) { add(q.pk, q.ip); add(q.pk, q.fp); }
+      for (const a of S.advisories.values()) for (const r of a.ranges) { add(a.pk, r.ip); add(a.pk, r.fp); }
+    }
+    return bpIndex.get(pk) || [];
+  };
+  const groupKey = (c) => {
+    if (c.gk === undefined) {
+      let n = 0;
+      for (const b of bounds(c.pk)) if (cmp(c.eco, b, c.rel.p) <= 0) n++;
+      if (c.rel.sig === undefined) c.rel.sig = c.rel.requires.map((q) => q.pk + ':' + q.introduced + ':' + q.fixed).join(';');
+      c.gk = n + '|' + c.rel.sig;
+    }
+    return c.gk;
+  };
+  const reps = (list) => {
+    const m = new Map();
+    for (const c of list) {
+      const g = groupKey(c);
+      const e = m.get(g);
+      if (!e) m.set(g, { first: c, last: c }); else e.last = c;
+    }
+    const out = [];
+    for (const e of m.values()) { out.push(e.first); if (e.last !== e.first) out.push(e.last); }
+    return out;
+  };
+  const exactGen = (ctx, leftNow) => {
+    const have = new Set(ctx.moves.map((m) => m.items.map((x) => x.key).join('|')));
+    const found = [];
+    const seen = new Set();
+    let nodes = 0;
+    const dfs = (T) => {
+      if (++nodes > 4000 || found.length >= 200) return;
+      if ((nodes & 63) === 0 && Date.now() > deadline) { nodes = 1e9; return; }
+      const items = [...T.values()].sort((a, b) => cmpStr(a.key, b.key));
+      const key = items.map((x) => x.key).join('|');
+      if (seen.has(key)) return;
+      seen.add(key);
+      let cost = 0;
+      for (const it of items) if (it.eco === 'plain' || !bought.has(it.key)) cost++;
+      if (cost > leftNow) return;
+      const upg = new Map(ctx.U);
+      for (const [k, c] of T) upg.set(k, c);
+      const v = check(ctx, upg);
+      if (!v) {
+        if (!have.has(key)) {
+          have.add(key);
+          let value = 0;
+          for (const it of items) value += it.net;
+          found.push({ ctx, items, value, tie: ctx.dep.deployment_id + '\u0000' + key });
+        }
+        return;
+      }
+      if (v.unfixable) return;
+      if (v.kind === 'A') {
+        if (upg.has(v.qpk)) return;
+        const eco = ctx.ents.get(v.qpk).eco;
+        for (const c of reps(candList(ctx, v.qpk).filter((c) => inRange(eco, c.rel.p, v.q)))) { const T2 = new Map(T); T2.set(v.qpk, c); dfs(T2); }
+      } else {
+        if (upg.has(v.rk)) return;
+        const opts = candList(ctx, v.rk).filter((c) => {
+          const lq = c.rel.requires.find((x) => x.pk === v.qpk);
+          return !lq || inRange(c.eco, upg.get(v.qpk).rel.p, lq);
+        });
+        for (const c of reps(opts)) { const T2 = new Map(T); T2.set(v.rk, c); dfs(T2); }
+      }
+    };
+    for (const pk of [...ctx.openByPk.keys()].sort(cmpStr)) {
+      if (ctx.U.has(pk)) continue;
+      for (const c of reps(candList(ctx, pk).filter((x) => x.closed > 0))) dfs(new Map([[pk, c]]));
+    }
+    return found;
+  };
   // singles (one upgrade) are ranked once; multi-upgrade moves are evaluated on demand
   const finishCtx = (ctx) => {
     ctx.singles = []; ctx.multi = []; ctx.zeroList = []; ctx.ptr = 0; ctx.singleByKey = new Map();
@@ -786,8 +869,30 @@ function computePlan(day, slots) {
     if (!z) {
       let again = false;
       for (const ctx of ctxs) if (ctx.stale) { ctx.stale = false; genMoves(ctx); finishCtx(ctx); again = true; }
-      if (!again) break;
-      continue;
+      if (again) continue;
+      let added = false;
+      if (left > 0) {
+        for (const ctx of ctxs) {
+          const sg = ctx.ver + ':' + bought.size + ':' + left;
+          if (ctx.exactSig === sg) continue;
+          ctx.exactSig = sg;
+          if (Date.now() > deadline) break;
+          const found = exactGen(ctx, left);
+          if (found.length) {
+            for (const m of found) {
+              ctx.moves.push(m);
+              for (const it of m.items) if (it.eco !== 'plain') {
+                if (!keyCtxs.has(it.key)) keyCtxs.set(it.key, new Set());
+                keyCtxs.get(it.key).add(ctx);
+              }
+            }
+            finishCtx(ctx);
+            added = true;
+          }
+        }
+      }
+      if (added) continue;
+      break;
     }
     apply(zc, z);
   }
