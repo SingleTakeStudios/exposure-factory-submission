@@ -1,7 +1,7 @@
 Harness: Claude Code
 Model: claude-sonnet-5-5
 Provider: Anthropic (Claude subscription)
-Effort: medium
+Effort: low
 
 # ui-tester
 
